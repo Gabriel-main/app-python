@@ -591,6 +591,7 @@ class OperationParamsSection(ft.Container):
         self._symbol_picker = SymbolPicker(
             on_symbol_changed=self._on_symbol_changed,
             symbol_repository=symbol_repository,
+            trading_type=settings.TRADING_TYPE,
         )
 
         sl_hint = "0.10" if settings.STOP_LOSS_TYPE == "USDT" else "1.01"
@@ -846,6 +847,7 @@ class OperationParamsSection(ft.Container):
             "timeframe": settings.TIMEFRAME,
             "tf_unit": settings.TIMEFRAME_UNIT,
         })
+        self._symbol_picker.set_trading_type(settings.TRADING_TYPE)
         self._symbol_picker.set_symbol(settings.TRADING_SYMBOL)
         update_batcher.mark_dirty(self)
 

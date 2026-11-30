@@ -87,6 +87,40 @@ class SettingsView(ft.Column):
 
         self._feedback_text = ft.Text("", size=12, color=ft.Colors.GREEN_400)
 
+        # --- Banner de bot activo ---
+        self._bot_active_banner = ft.Container(
+            visible=False,
+            width=380,
+            bgcolor=ft.Colors.with_opacity(0.12, ft.Colors.AMBER_400),
+            border=ft.Border.all(1, ft.Colors.with_opacity(0.4, ft.Colors.AMBER_400)),
+            border_radius=12,
+            padding=ft.Padding(left=14, right=14, top=12, bottom=12),
+            content=ft.Row(
+                controls=[
+                    ft.Icon(ft.Icons.WARNING_AMBER_ROUNDED, color=ft.Colors.AMBER_400, size=22),
+                    ft.Column(
+                        controls=[
+                            ft.Text(
+                                "Bot en ejecución",
+                                size=13,
+                                weight=ft.FontWeight.W_600,
+                                color=ft.Colors.AMBER_300,
+                            ),
+                            ft.Text(
+                                "Detén el bot desde el Dashboard para modificar la configuración.",
+                                size=11,
+                                color=ft.Colors.BLUE_GREY_300,
+                            ),
+                        ],
+                        spacing=2,
+                        expand=True,
+                    ),
+                ],
+                spacing=10,
+                vertical_alignment=ft.CrossAxisAlignment.CENTER,
+            ),
+        )
+
         # --- Botón regresar ---
         self._back_btn = ft.IconButton(
             icon=ft.Icons.ARROW_BACK_IOS,
@@ -105,6 +139,7 @@ class SettingsView(ft.Column):
                 divider_height=20,
                 spacing=16,
             ),
+            self._bot_active_banner,
             self._mode_section,
             self._type_section,
             self._params_section,
@@ -210,6 +245,8 @@ class SettingsView(ft.Column):
     def _update_form_lock(self) -> None:
         """Bloquea/desbloquea el formulario según estado del bot."""
         disabled = self._bot_active
+        self._bot_active_banner.visible = disabled
+        update_batcher.mark_dirty(self._bot_active_banner)
         self._mode_section.set_disabled(disabled)
         self._type_section.set_disabled(disabled)
         self._params_section.set_disabled(disabled)
