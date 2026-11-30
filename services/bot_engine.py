@@ -1160,18 +1160,23 @@ class BotEngine:
             timestamp=time.time(),
         )
 
+    def _recalc_stop_loss(self, op: TradingOperation, ref_price: float) -> None:
+        """Actualiza entry_price y recalcula stop_loss/best_sl respecto a ref_price."""
+        if ref_price <= 0:
+            return
+        op.entry_price = ref_price
+        sl_dist = self._calculate_sl_distance(ref_price)
+        if sl_dist > 0:
+            if op.side == "BUY":
+                op.stop_loss = ref_price - sl_dist
+            else:
+                op.stop_loss = ref_price + sl_dist
+            op.best_sl = op.stop_loss
+
     def _apply_entry_fill(self, op: TradingOperation, fill_price: float) -> None:
         """Marca entrada llena y recalcula SL respecto al precio real de fill."""
         op.entry_filled = True
-        if fill_price > 0:
-            op.entry_price = fill_price
-            sl_dist = self._calculate_sl_distance(fill_price)
-            if sl_dist > 0:
-                if op.side == "BUY":
-                    op.stop_loss = fill_price - sl_dist
-                else:
-                    op.stop_loss = fill_price + sl_dist
-                op.best_sl = op.stop_loss
+        self._recalc_stop_loss(op, fill_price)
         self._reset_heal_state()  # entrada ok: los reintentos vuelven a 0
 
     async def _dispatch_order(
@@ -1229,6 +1234,8 @@ class BotEngine:
         # ventana fill-vs-registro (los handlers del bus corren en tasks
         # paralelas y solo se intercalan cuando este task hace await).
         if placement.status == "NEW":
+            # Mostrar en la tarjeta el precio límite real al que espera llenarse
+            self._recalc_stop_loss(op, request.price)
             self._working_orders[placement.order_id] = WorkingOrder(
                 order_id=placement.order_id,
                 operation=op,

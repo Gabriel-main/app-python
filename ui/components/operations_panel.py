@@ -35,12 +35,12 @@ def _operation_key(op: OperationState) -> tuple:
 
 
 def _has_pending_entry(op: OperationState) -> bool:
-    """True si la entrada LIMIT sigue working (sin posición y op no terminada).
+    """True si la operación ACTIVE tiene una entrada LIMIT working (esperando fill).
 
-    En PAST la orden working ya fue cancelada (bot stop / timeframe), así que
-    no hay entrada pendiente que mostrar.
+    En PENDING aún no se ha colocado ninguna orden de entrada (ya muestra
+    su badge PENDIENTE) y en PAST cualquier orden working fue cancelada.
     """
-    return not op.entry_filled and op.state != "PAST"
+    return op.state == "ACTIVE" and not op.entry_filled
 
 
 def _operation_card(op: OperationState, slide_in: bool = True) -> ft.Container:

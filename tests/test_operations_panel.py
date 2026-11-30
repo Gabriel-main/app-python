@@ -42,8 +42,12 @@ def test_pending_entry_when_active_and_not_filled():
     assert _has_pending_entry(_op(state="ACTIVE", entry_filled=False)) is True
 
 
-def test_pending_entry_when_pending_and_not_filled():
-    assert _has_pending_entry(_op(state="PENDING", entry_filled=False)) is True
+def test_no_pending_entry_when_pending_standby():
+    # PENDING aún no envía orden de entrada; ya muestra su badge PENDIENTE
+    assert _has_pending_entry(_op(state="PENDING", entry_filled=False)) is False
+    labels = _badge_labels(_operation_card(_op(state="PENDING", entry_filled=False)))
+    assert "PENDIENTE" in labels
+    assert "ENTRADA PENDIENTE" not in labels
 
 
 def test_no_pending_entry_when_past():

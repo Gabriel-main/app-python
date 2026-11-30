@@ -1324,6 +1324,9 @@ async def test_limit_fill_recalculates_stop_loss_and_rounds_tick_size():
         fill_oid = next(iter(engine._working_orders))
         # tick_size = 0.10 → 64000.14 debe haberse redondeado a 64000.1
         assert engine._working_orders[fill_oid].limit_price == 64000.1
+        # Mientras espera fill, la operación muestra el precio límite real (64000.1)
+        assert op.entry_price == 64000.1
+        assert op.stop_loss == pytest.approx(63500.1)
 
         engine._complete_limit_fill(OrderFillEvent(
             order_id=fill_oid, status="FILLED",

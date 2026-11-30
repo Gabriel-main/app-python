@@ -190,7 +190,9 @@ class HelpView(ft.Column):
                 ),
                 ft.Text(
                     "• El Stop Loss solo empieza a vigilar cuando la orden Limit se llena, recalculándose sobre el precio real de ejecución.\n"
-                    "• Las órdenes Limit pendientes se cancelan automáticamente si detienes el bot, cambias ajustes o expira el ciclo (en PENDING).",
+                    "• ¿Por qué a veces se queda en [ ENTRADA PENDIENTE ]? Si tras un Stop Loss el precio se aleja en sentido contrario (ej. tienes VENTA Limit en $556.47 pero el precio cae a $554.65), la venta esperará hasta que suba de nuevo a $556.47. El reloj de temporalidad solo rota la tarjeta PENDIENTE de abajo, no cancela la orden ACTIVA.\n"
+                    "• Si quieres operar de forma continua siguiendo el movimiento del mercado sin esperar un nivel fijo, usa ⚡ Market (Inmediata).\n"
+                    "• Las órdenes Limit pendientes se cancelan automáticamente si detienes el bot o cambias ajustes.",
                     size=11,
                     color=ft.Colors.BLUE_GREY_300,
                 ),

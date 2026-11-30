@@ -83,4 +83,7 @@ def test_help_view_contains_limit_examples():
     body_text = highlight.content.controls[1].value
     assert "555" in body_text
     assert "545" in body_text
+    footer_text = controls[5].value
+    assert "ENTRADA PENDIENTE" in footer_text
+    assert "Market" in footer_text
 
