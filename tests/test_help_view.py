@@ -4,14 +4,14 @@ Tests para HelpView y la guía de Stop Loss.
 from unittest.mock import MagicMock, patch
 
 from core.events import NavigateToEvent
-from ui.components.settings_sections import OperationParamsSection
+from ui.components.settings_sections import OperationParamsSection, TradingTypeSection
 from ui.views.help_view import HelpView
 from ui.view_registry import ViewRegistry
 
 
 def test_help_view_initial():
     view = HelpView()
-    assert len(view.controls) >= 7
+    assert len(view.controls) >= 8
     assert view._back_btn is not None
 
 
@@ -60,4 +60,27 @@ def test_params_section_open_help_publishes_event():
         event = mock_bus.publish.call_args[0][0]
         assert isinstance(event, NavigateToEvent)
         assert event.index == 5
+
+
+def test_type_section_open_limit_help_publishes_event():
+    section = TradingTypeSection()
+    with patch("ui.components.settings_sections.event_bus") as mock_bus:
+        section._on_open_limit_help(MagicMock())
+        assert mock_bus.publish.call_count == 1
+        event = mock_bus.publish.call_args[0][0]
+        assert isinstance(event, NavigateToEvent)
+        assert event.index == 5
+
+
+def test_help_view_contains_limit_examples():
+    view = HelpView()
+    card = view._build_limit_card()
+    controls = card.content.controls
+    title_text = controls[0].value
+    assert "Limit" in title_text
+    # Verificar ejemplo numérico concreto (BNB $555 / $545)
+    highlight = controls[4]
+    body_text = highlight.content.controls[1].value
+    assert "555" in body_text
+    assert "545" in body_text
 

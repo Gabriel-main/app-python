@@ -1299,3 +1299,39 @@ async def test_trailing_stop_grace_period_and_min_distance():
         engine._update_trailing_stop(66000.0)
         assert op.stop_loss == 65500.0
 
+
+@pytest.mark.asyncio
+async def test_limit_fill_recalculates_stop_loss_and_rounds_tick_size():
+    """El fill LIMIT recalcula stop_loss/best_sl desde el fill_price y redondea tick_size."""
+    from core.events import OrderFillEvent
+
+    sizer = await _sizer_with(_FUT_FILTERS)  # tick_size = 0.10
+    engine = _engine(sizer=sizer)
+    s = _make_settings(limit_price=64000.14)
+    s.STOP_LOSS = 500.0
+    s.STOP_LOSS_TYPE = "USDT"
+    with patch("services.bot_engine.settings", s), \
+         patch("services.bot_engine.event_bus"), \
+         patch("services.bot_engine.db_queue"):
+        engine._current_price = 66000.0
+        op = TradingOperation(
+            side="BUY", state="ACTIVE",
+            entry_price=66000.0, stop_loss=65500.0,
+            quantity=0.001, order_id="OC-SLTICK",
+            entry_filled=False,
+        )
+        await engine._dispatch_order(op, purpose="ENTRY")
+        fill_oid = next(iter(engine._working_orders))
+        # tick_size = 0.10 → 64000.14 debe haberse redondeado a 64000.1
+        assert engine._working_orders[fill_oid].limit_price == 64000.1
+
+        engine._complete_limit_fill(OrderFillEvent(
+            order_id=fill_oid, status="FILLED",
+            price=64000.1, mode="PAPER",
+        ))
+
+        assert op.entry_filled is True
+        assert op.entry_price == 64000.1
+        assert op.stop_loss == pytest.approx(63500.1)
+        assert op.best_sl == pytest.approx(63500.1)
+

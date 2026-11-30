@@ -64,3 +64,52 @@ def test_parse_non_execution_report_ignored():
 def test_parse_missing_client_order_id_ignored():
     msg = {"e": "executionReport", "c": "", "X": "FILLED"}
     assert BinanceService._parse_execution_report(msg) is None
+
+
+# ---------------------------------------------------------------------------
+# Futures USDⓈ-M (ORDER_TRADE_UPDATE con payload en msg["o"])
+# ---------------------------------------------------------------------------
+def test_parse_futures_order_trade_update_filled():
+    msg = {
+        "e": "ORDER_TRADE_UPDATE",
+        "E": 1700000000000,
+        "o": {
+            "s": "BNBUSDT",
+            "c": "LIVE-FUT01",
+            "X": "FILLED",
+            "ap": "555.20",
+            "L": "555.20",
+            "z": "0.10",
+            "q": "0.10",
+        },
+    }
+    fill = BinanceService._parse_execution_report(msg)
+    assert isinstance(fill, OrderFillEvent)
+    assert fill.status == "FILLED"
+    assert fill.order_id == "LIVE-FUT01"
+    assert fill.price == 555.20
+    assert fill.quantity == 0.10
+    assert fill.mode == "LIVE"
+
+
+def test_parse_futures_order_trade_update_canceled_and_expired():
+    for raw_status in ("CANCELED", "EXPIRED", "REJECTED"):
+        msg = {
+            "e": "ORDER_TRADE_UPDATE",
+            "o": {"c": "LIVE-FUT-CXL", "X": raw_status},
+        }
+        fill = BinanceService._parse_execution_report(msg)
+        assert fill is not None
+        assert fill.status == "CANCELED"
+
+
+def test_parse_futures_order_trade_update_new_ignored():
+    msg = {
+        "e": "ORDER_TRADE_UPDATE",
+        "o": {"c": "LIVE-FUT-NEW", "X": "NEW"},
+    }
+    assert BinanceService._parse_execution_report(msg) is None
+
+
+def test_parse_futures_order_trade_update_invalid_payload_ignored():
+    assert BinanceService._parse_execution_report({"e": "ORDER_TRADE_UPDATE", "o": None}) is None

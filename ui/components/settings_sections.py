@@ -10,6 +10,7 @@ Extraído de SettingsView para aplicar SRP:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 import flet as ft
 
@@ -17,7 +18,7 @@ from config.settings import settings
 from core.event_bus import event_bus
 from core.events import NavigateToEvent
 from core.update_batcher import update_batcher
-from services.trading_rules import MIN_FUTURES_NOTIONAL, validate_amount
+from services.trading_rules import MIN_FUTURES_NOTIONAL, round_to_tick, validate_amount
 from ui.components.api_key_manager import ApiKeyManager
 from ui.components.symbol_picker import SymbolPicker
 
@@ -358,6 +359,8 @@ class TradingTypeSection(ft.Container):
         super().__init__()
         self._on_change = on_change
         self._on_type_changed = on_type_changed
+        self._market_price_ref: float = 0.0
+        self._tick_size: float = 0.0
 
         self._trading_type_dropdown = _dropdown(
             label="Tipo de Trading",
@@ -411,17 +414,32 @@ class TradingTypeSection(ft.Container):
             on_change=self._notify_change,
         )
 
+        self._use_market_price_btn = ft.TextButton(
+            content=ft.Text("⚡ Usar precio actual", size=11, color=ft.Colors.CYAN_300),
+            style=ft.ButtonStyle(padding=ft.Padding(0, 0, 0, 0)),
+            visible=settings.ORDER_TYPE == "LIMIT",
+            disabled=True,
+            on_click=self._on_use_market_price,
+        )
+
         self._limit_price_error = ft.Text(
             "", size=11, color=ft.Colors.RED_400, visible=False,
         )
 
         self._limit_price_hint = ft.Text(
-            "Entrada a precio fijo: solo se ejecuta si el mercado llega a este "
-            "precio; si no, queda pendiente hasta cancelar el bot o cambiar ajustes.",
+            "Entrada a precio fijo (±5% del mercado actual). En modo dual, "
+            "BUY espera ≤ límite y SELL ejecuta si ≥ límite.",
             size=11,
             italic=True,
             color=ft.Colors.BLUE_GREY_400,
             visible=settings.ORDER_TYPE == "LIMIT",
+        )
+
+        self._limit_guide_btn = ft.TextButton(
+            content=ft.Text("📖 Ver Guía y Ejemplos de Orden Limit", size=11, color=ft.Colors.CYAN_300),
+            style=ft.ButtonStyle(padding=ft.Padding(0, 0, 0, 0)),
+            visible=settings.ORDER_TYPE == "LIMIT",
+            on_click=self._on_open_limit_help,
         )
 
         self.bgcolor = ft.Colors.BLUE_GREY_900
@@ -438,6 +456,8 @@ class TradingTypeSection(ft.Container):
                 self._limit_price_field,
                 self._limit_price_error,
                 self._limit_price_hint,
+                self._use_market_price_btn,
+                self._limit_guide_btn,
                 ft.Text("Futures/Margin permiten leverage y posiciones long/short.", size=11, color=ft.Colors.BLUE_GREY_400),
             ],
             spacing=12,
@@ -453,14 +473,63 @@ class TradingTypeSection(ft.Container):
 
     def _on_order_type_changed(self, e: ft.ControlEvent) -> None:
         is_limit = e.control.value == "LIMIT"
-        self._limit_price_field.visible = is_limit
-        self._limit_price_hint.visible = is_limit
+        self._set_limit_controls_visible(is_limit)
         if not is_limit:
             # El campo desaparece: su error inline tampoco debe quedar visible
             self.set_limit_price_error(None)
+        elif self._market_price_ref > 0:
+            current = self.get_limit_price()
+            if current <= 0 or validate_limit_price(current, self._market_price_ref, "LIMIT") is not None:
+                self.set_limit_price(self._market_price_ref, self._tick_size, notify=False)
+        self._notify_change()
+
+    def _set_limit_controls_visible(self, visible: bool) -> None:
+        self._limit_price_field.visible = visible
+        self._limit_price_hint.visible = visible
+        self._limit_guide_btn.visible = visible
+        self._use_market_price_btn.visible = visible
         update_batcher.mark_dirty(self._limit_price_field)
         update_batcher.mark_dirty(self._limit_price_hint)
-        self._notify_change()
+        update_batcher.mark_dirty(self._limit_guide_btn)
+        update_batcher.mark_dirty(self._use_market_price_btn)
+
+    def _on_use_market_price(self, e: ft.ControlEvent) -> None:
+        if self._market_price_ref > 0:
+            self.set_limit_price(self._market_price_ref, self._tick_size)
+
+    def _on_open_limit_help(self, e: ft.ControlEvent) -> None:
+        event_bus.publish(NavigateToEvent(index=5))
+
+    def set_market_reference(self, price: float, tick_size: float = 0.0, mark_dirty: bool = True) -> None:
+        """Actualiza precio de referencia y tickSize para sugerir/rellenar precio límite."""
+        prev_price = self._market_price_ref
+        self._market_price_ref = price if price > 0 else 0.0
+        self._tick_size = tick_size if tick_size > 0 else 0.0
+        was_disabled = self._use_market_price_btn.disabled
+        new_disabled = self._market_price_ref <= 0
+        self._use_market_price_btn.disabled = new_disabled
+        label = (
+            f"⚡ Usar precio actual (${self._market_price_ref:,.2f})"
+            if self._market_price_ref > 0
+            else "⚡ Usar precio actual"
+        )
+        self._use_market_price_btn.content = ft.Text(label, size=11, color=ft.Colors.CYAN_300)
+        if mark_dirty and (was_disabled != new_disabled or abs(prev_price - self._market_price_ref) > 0):
+            update_batcher.mark_dirty(self._use_market_price_btn)
+
+    def set_limit_price(self, price: float, tick_size: float = 0.0, notify: bool = True) -> None:
+        """Rellena el campo Precio Límite redondeando al tickSize del símbolo."""
+        rounded = round_to_tick(price, tick_size if tick_size > 0 else self._tick_size)
+        if rounded > 0:
+            formatted = format(Decimal(str(rounded)), "f")
+            if "." in formatted:
+                formatted = formatted.rstrip("0").rstrip(".")
+            self._limit_price_field.value = formatted
+        else:
+            self._limit_price_field.value = ""
+        update_batcher.mark_dirty(self._limit_price_field)
+        if notify:
+            self._notify_change()
 
     def _notify_change(self, *args) -> None:
         if self._on_change:
@@ -528,6 +597,8 @@ class TradingTypeSection(ft.Container):
         is_limit = form_snapshot["order_type"] == "LIMIT"
         self._limit_price_field.visible = is_limit
         self._limit_price_hint.visible = is_limit
+        self._limit_guide_btn.visible = is_limit
+        self._use_market_price_btn.visible = is_limit
         if not is_limit:
             self.set_limit_price_error(None)
 

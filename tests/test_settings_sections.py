@@ -2,6 +2,7 @@
 Tests para SettingsSections — Secciones del formulario de configuración.
 """
 import flet as ft
+import pytest
 from unittest.mock import patch, MagicMock
 
 from ui.components.settings_sections import (
@@ -604,4 +605,46 @@ def test_sl_field_empty_notify_change():
     assert changed
     assert section.get_sl() == 0.0
     assert "mayor a 0" in section._sl_hint_text.value
+
+
+def test_limit_price_use_market_reference_and_tick_formatting():
+    """Usar precio actual redondea al tickSize y nunca usa notación científica."""
+    section = TradingTypeSection()
+    assert section._use_market_price_btn.disabled is True
+
+    section.set_market_reference(555.119, tick_size=0.01)
+    assert section._use_market_price_btn.disabled is False
+    section._on_use_market_price(MagicMock())
+    assert section._limit_price_field.value == "555.12"
+    assert section.get_limit_price() == 555.12
+
+    # Números muy pequeños (PEPE/SHIB) y altos (BTC) sin notación científica
+    section.set_limit_price(0.00001234, tick_size=0.00000001)
+    assert section._limit_price_field.value == "0.00001234"
+    section.set_limit_price(100000.0, tick_size=0.1)
+    assert section._limit_price_field.value == "100000"
+
+
+@pytest.mark.asyncio
+async def test_settings_view_autofills_limit_price_on_symbol_switch():
+    """Al cambiar de símbolo con LIMIT activo y precio previo obsoleto, auto-rellena el nuevo."""
+    from unittest.mock import AsyncMock
+    from ui.views.settings_view import SettingsView
+
+    repo = MagicMock()
+    repo.get_symbol_price = AsyncMock(return_value=555.11)
+    repo.validate_symbol = AsyncMock(return_value=(True, []))
+    repo.get_max_leverage = AsyncMock(return_value=75)
+    repo.get_symbol_filters = AsyncMock(return_value=None)
+
+    view = SettingsView(symbol_repository=repo)
+    view._type_section._order_type_dropdown.value = "LIMIT"
+    view._type_section.set_limit_price(113.0, notify=False)  # precio obsoleto (SOLUSDT)
+    view._params_section._symbol_picker.set_symbol("BNBUSDT")
+
+    view._pending_limit_autofill = True
+    await view._refresh_market_reference()
+
+    assert view._type_section.get_limit_price() == pytest.approx(555.11)
+    assert view._pending_limit_autofill is False
 

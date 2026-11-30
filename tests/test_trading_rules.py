@@ -14,6 +14,7 @@ from services.trading_rules import (
     effective_min_notional,
     floor_to_step,
     min_operable_quantity,
+    round_to_tick,
     size_entry,
     validate_amount,
     validate_funds,
@@ -359,3 +360,12 @@ def test_validate_funds_unknown_balance_fails_open():
 
 def test_validate_funds_non_positive_amount_defers_to_amount_rule():
     assert validate_funds(0.0, "FUTURES", 10, 0.0, 0.0, "LIVE") is None
+
+
+def test_round_to_tick():
+    assert round_to_tick(555.119, 0.01) == 555.12
+    assert round_to_tick(555.114, 0.01) == 555.11
+    assert round_to_tick(65123.45, 0.1) == 65123.5
+    assert round_to_tick(0.123456, 0.0001) == 0.1235
+    assert round_to_tick(555.123, 0.0) == 555.123
+    assert round_to_tick(0.0, 0.01) == 0.0

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from decimal import Decimal, ROUND_HALF_UP
 from typing import Protocol
 
 # Fallback cuando exchangeInfo no está disponible (Spot USDⓈ-M / error -4164).
@@ -112,6 +113,16 @@ def floor_to_step(quantity: float, step: float) -> float:
         return quantity
     steps = math.floor(quantity / step + _EPS)
     return round(steps * step, 12)
+
+
+def round_to_tick(price: float, tick_size: float) -> float:
+    """Redondea `price` al múltiplo más cercano de `tick_size` (regla PRICE_FILTER)."""
+    if tick_size <= 0 or price <= 0:
+        return price
+    d_price = Decimal(str(price))
+    d_tick = Decimal(str(tick_size))
+    ticks = (d_price / d_tick).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+    return float(ticks * d_tick)
 
 
 def min_operable_quantity(price: float, filters: SymbolFilters) -> float:

@@ -59,7 +59,7 @@ from services.order_executor import (
 )
 from services.pnl_calculator import PnLCalculator
 from services.symbol_repository import EventBusSymbolRepository
-from services.trading_rules import QuantitySizer, validate_funds
+from services.trading_rules import QuantitySizer, round_to_tick, validate_funds
 
 log = logging.getLogger(__name__)
 
@@ -1095,7 +1095,9 @@ class BotEngine:
             and settings.LIMIT_PRICE > 0
         ):
             order_type = "LIMIT"
-            limit_price = settings.LIMIT_PRICE
+            limit_price = round_to_tick(
+                settings.LIMIT_PRICE, self._sizer.filters.tick_size,
+            )
 
         # 2a: la orden de cierre usa el lado OPUESTO al de la operación
         # (cerrar un BUY = SELL; cerrar un SELL = BUY). Evita duplicar
@@ -1157,6 +1159,20 @@ class BotEngine:
             pnl=pnl,
             timestamp=time.time(),
         )
+
+    def _apply_entry_fill(self, op: TradingOperation, fill_price: float) -> None:
+        """Marca entrada llena y recalcula SL respecto al precio real de fill."""
+        op.entry_filled = True
+        if fill_price > 0:
+            op.entry_price = fill_price
+            sl_dist = self._calculate_sl_distance(fill_price)
+            if sl_dist > 0:
+                if op.side == "BUY":
+                    op.stop_loss = fill_price - sl_dist
+                else:
+                    op.stop_loss = fill_price + sl_dist
+                op.best_sl = op.stop_loss
+        self._reset_heal_state()  # entrada ok: los reintentos vuelven a 0
 
     async def _dispatch_order(
         self,
@@ -1242,10 +1258,7 @@ class BotEngine:
             return None
 
         if purpose == "ENTRY":
-            op.entry_filled = True
-            if placement.fill_price > 0:
-                op.entry_price = placement.fill_price
-            self._reset_heal_state()  # entrada ok: los reintentos vuelven a 0
+            self._apply_entry_fill(op, placement.fill_price)
 
         order_event = self._build_order_event(op, placement, request, purpose)
         event_bus.publish(order_event)
@@ -1280,10 +1293,7 @@ class BotEngine:
 
         op = working.operation
         if op.state != "PAST":
-            op.entry_filled = True
-            if fill.price > 0:
-                op.entry_price = fill.price
-            self._reset_heal_state()  # entrada ok: los reintentos vuelven a 0
+            self._apply_entry_fill(op, fill.price)
         else:
             log.warning(
                 "Fill for PAST operation %s — position tracked by balance",

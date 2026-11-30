@@ -64,6 +64,7 @@ class SettingsView(ft.Column):
         # Último precio de mercado conocido — única referencia alimentada por
         # PriceTickEvent, la usan la validación de LIMIT_PRICE y la de monto
         self._market_price_ref: float = 0.0
+        self._pending_limit_autofill: bool = False
         # Último saldo conocido — BalanceUpdateEvent. None = desconocido →
         # validate_funds fail-open hasta que llegue el primer evento.
         self._balance_ref: BalanceUpdateEvent | None = None
@@ -189,12 +190,29 @@ class SettingsView(ft.Column):
         event_bus.unsubscribe(PriceTickEvent, self._on_price_tick)
         event_bus.unsubscribe(BalanceUpdateEvent, self._on_balance_update)
 
+    def _maybe_autofill_limit_price(self, price: float) -> None:
+        """Auto-rellena Precio Límite tras cambiar de símbolo si el previo quedó fuera de rango."""
+        if not self._pending_limit_autofill or price <= 0:
+            return
+        self._pending_limit_autofill = False
+        if self._type_section.get_order_type() != "LIMIT":
+            return
+        current = self._type_section.get_limit_price()
+        if current <= 0 or validate_limit_price(current, price, "LIMIT") is not None:
+            self._type_section.set_limit_price(
+                price, self._sizer.filters.tick_size, notify=False,
+            )
+
     async def _on_price_tick(self, event: PriceTickEvent) -> None:
         """Mantiene fresco el precio de referencia (sin polling)."""
         if event.symbol != self._params_section.get_symbol():
             return
         before = self._validation_signature()
         self._market_price_ref = event.price
+        self._type_section.set_market_reference(
+            event.price, self._sizer.filters.tick_size, mark_dirty=False,
+        )
+        self._maybe_autofill_limit_price(event.price)
         # Solo revalidar si alguna regla cambió de resultado: evita marcar
         # el botón como dirty en cada tick del WebSocket.
         if self._validation_signature() != before:
@@ -224,6 +242,10 @@ class SettingsView(ft.Column):
         if symbol != self._params_section.get_symbol():
             return  # el símbolo cambió durante la consulta: dato obsoleto
         self._market_price_ref = price if price > 0 else 0.0
+        self._type_section.set_market_reference(
+            self._market_price_ref, self._sizer.filters.tick_size,
+        )
+        self._maybe_autofill_limit_price(self._market_price_ref)
         self._update_save_button_state()
 
     async def _refresh_sizer(self) -> None:
@@ -235,6 +257,9 @@ class SettingsView(ft.Column):
         await self._sizer.refresh(symbol, trading_type)
         if symbol != self._params_section.get_symbol():
             return  # el símbolo cambió durante la consulta: dato obsoleto
+        self._type_section.set_market_reference(
+            self._market_price_ref, self._sizer.filters.tick_size, mark_dirty=False,
+        )
         self._update_save_button_state()
 
     async def _on_bot_state_changed(self, event: BotStateChangedEvent) -> None:
@@ -384,6 +409,8 @@ class SettingsView(ft.Column):
     def _on_symbol_changed_for_validation(self, symbol: str) -> None:
         # El precio anterior ya no corresponde al símbolo editado
         self._market_price_ref = 0.0
+        self._pending_limit_autofill = self._type_section.get_order_type() == "LIMIT"
+        self._type_section.set_market_reference(0.0)
         self._update_save_button_state()
         asyncio.create_task(self._validate_current_symbol())
         asyncio.create_task(self._refresh_max_leverage())

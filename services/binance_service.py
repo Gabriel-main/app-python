@@ -421,21 +421,30 @@ class BinanceService:
 
     @staticmethod
     def _parse_execution_report(msg: dict) -> OrderFillEvent | None:
-        """Parsea un executionReport a OrderFillEvent (función pura — testeable).
+        """Parsea eventos de orden del user data stream a OrderFillEvent.
 
-        Campos Binance: e=evento, c=clientOrderId, X=status, ap=avgPrice
-        (futures), L=last fill price, z=cumulative qty, Z=cumulative quote.
+        Soporta ambos formatos de Binance:
+        - Spot/Margin: `e == "executionReport"` con campos en la raíz.
+        - Futures USDⓈ-M: `e == "ORDER_TRADE_UPDATE"` con campos en `msg["o"]`.
+
         Solo interesan FILLED/CANCELED: NEW/PARTIALLY_FILLED se ignoran
         (un fill parcial no abre posición completa).
         """
-        if msg.get("e") != "executionReport":
+        event_type = msg.get("e")
+        if event_type == "executionReport":
+            payload = msg
+        elif event_type == "ORDER_TRADE_UPDATE":
+            payload = msg.get("o")
+            if not isinstance(payload, dict):
+                return None
+        else:
             return None
 
-        client_order_id = str(msg.get("c") or "")
+        client_order_id = str(payload.get("c") or "")
         if not client_order_id:
             return None
 
-        status_raw = str(msg.get("X") or "")
+        status_raw = str(payload.get("X") or "")
         if status_raw == "FILLED":
             status = "FILLED"
         elif status_raw in ("CANCELED", "EXPIRED", "REJECTED"):
@@ -443,16 +452,16 @@ class BinanceService:
         else:
             return None  # NEW / PARTIALLY_FILLED
 
-        avg = float(msg.get("ap", 0) or 0)
+        avg = float(payload.get("ap", 0) or 0)
         if avg <= 0:
-            executed = float(msg.get("z", 0) or 0)
-            cumulative = float(msg.get("Z", 0) or 0)
+            executed = float(payload.get("z", 0) or 0)
+            cumulative = float(payload.get("Z", 0) or 0)
             if executed > 0 and cumulative > 0:
                 avg = cumulative / executed
         if avg <= 0:
-            avg = float(msg.get("L", 0) or 0)
+            avg = float(payload.get("L", 0) or 0)
 
-        quantity = float(msg.get("z", 0) or 0) or float(msg.get("q", 0) or 0)
+        quantity = float(payload.get("z", 0) or 0) or float(payload.get("q", 0) or 0)
 
         return OrderFillEvent(
             order_id=client_order_id,

@@ -43,6 +43,7 @@ class HelpView(ft.Column):
             self._build_speed_card(),
             self._build_type_card(),
             self._build_strategy_card(),
+            self._build_limit_card(),
             self._build_trailing_card(),
             self._build_pnl_card(),
             self._build_tips_card(),
@@ -151,6 +152,45 @@ class HelpView(ft.Column):
                     "• Se ejecuta una orden MARKET opuesta [ CIERRE SL ] para liquidar la posición y registrar el PnL.\n"
                     "• La operación PENDING se promueve inmediatamente a ACTIVA [ ENTRADA ].\n"
                     "• Se genera una nueva orden PENDING contraria.",
+                    size=11,
+                    color=ft.Colors.BLUE_GREY_300,
+                ),
+            ],
+        )
+
+    # ------------------------------------------------------------------
+    # Tarjeta 3B: Market vs Limit (Precio Límite con Ejemplos)
+    # ------------------------------------------------------------------
+    def _build_limit_card(self) -> ft.Container:
+        return self._make_card(
+            title="⚡ Market vs 🎯 Limit (Precio Límite)",
+            accent_color=ft.Colors.CYAN_400,
+            content=[
+                ft.Text(
+                    "Puedes elegir cómo entra cada operación al mercado:",
+                    size=12,
+                    color=ft.Colors.BLUE_GREY_200,
+                ),
+                self._make_bullet(
+                    "⚡ Market (Inmediata)",
+                    "Compra o vende al instante al precio actual. Ideal para que el bot no pierda ningún ciclo.",
+                ),
+                self._make_bullet(
+                    "🎯 Limit (Con precio)",
+                    "Fija un precio tope dentro de ±5% del mercado actual: en COMPRA exige precio ≤ límite y en VENTA exige precio ≥ límite.",
+                ),
+                self._make_highlight_box(
+                    title="📌 Ejemplo práctico (BNB a $555.00)",
+                    color=ft.Colors.CYAN_300,
+                    body=(
+                        "Si configuras Precio Límite = $545.00 (rango ±5%: $527.25 – $582.75):\n"
+                        "• Entrada COMPRA (BUY): Quiere comprar barato, así que ESPERA a que el mercado baje a $545.00 o menos (verás el badge [ ENTRADA PENDIENTE ]).\n"
+                        "• Entrada VENTA (SELL): Como $555.00 ya es ≥ $545.00, la orden se ejecuta AL INSTANTE al mejor precio actual sin esperar."
+                    ),
+                ),
+                ft.Text(
+                    "• El Stop Loss solo empieza a vigilar cuando la orden Limit se llena, recalculándose sobre el precio real de ejecución.\n"
+                    "• Las órdenes Limit pendientes se cancelan automáticamente si detienes el bot, cambias ajustes o expira el ciclo (en PENDING).",
                     size=11,
                     color=ft.Colors.BLUE_GREY_300,
                 ),
