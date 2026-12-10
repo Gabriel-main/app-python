@@ -22,6 +22,7 @@ import time
 
 from core.event_bus import event_bus
 from core.events import (
+    BalanceSnapshotRequestEvent,
     BalanceUpdateEvent,
     ConnectionStatusEvent,
     ConnectionStatusRequestEvent,
@@ -102,6 +103,7 @@ class BinanceService:
 
         # Balance auto-refresh
         self._balance_task: asyncio.Task | None = None
+        self._balance_refresh_task: asyncio.Task | None = None
         self._balance_interval: float = 30.0  # segundos
 
         # Cache de símbolos (por mercado + moneda)
@@ -127,6 +129,7 @@ class BinanceService:
         self._retry_count = 0
         event_bus.subscribe(SettingsUpdatedEvent, self._on_settings_updated)
         event_bus.subscribe(ConnectionStatusRequestEvent, self._on_status_request)
+        event_bus.subscribe(BalanceSnapshotRequestEvent, self._on_balance_snapshot_request)
         event_bus.subscribe(OrderExecutedEvent, self._on_order_executed)
         self._stream_task = asyncio.create_task(
             self._run_with_reconnect(self._run_ticker_stream), name="binance_stream"
@@ -158,8 +161,12 @@ class BinanceService:
         self._running = False
         event_bus.unsubscribe(SettingsUpdatedEvent, self._on_settings_updated)
         event_bus.unsubscribe(ConnectionStatusRequestEvent, self._on_status_request)
+        event_bus.unsubscribe(BalanceSnapshotRequestEvent, self._on_balance_snapshot_request)
         event_bus.unsubscribe(OrderExecutedEvent, self._on_order_executed)
         self._stop_balance_loop()
+        if self._balance_refresh_task and not self._balance_refresh_task.done():
+            self._balance_refresh_task.cancel()
+        self._balance_refresh_task = None
         await self._stop_user_stream()
         if self._stream_task:
             self._stream_task.cancel()
@@ -181,6 +188,13 @@ class BinanceService:
             status=self._connection_status,
             message=self._get_status_message(),
         ))
+
+    async def _on_balance_snapshot_request(self, event: BalanceSnapshotRequestEvent) -> None:
+        """Responde inmediatamente al montar la UI con el último saldo o dispara refresh."""
+        if self._balance_cache is not None:
+            event_bus.publish(self._balance_cache)
+        elif self._running:
+            self._schedule_balance_refresh()
 
     def _get_status_message(self) -> str:
         """Genera el mensaje según el estado actual."""
@@ -206,6 +220,7 @@ class BinanceService:
             # aquí, si no, cualquier cambio de settings rompe el snapshot del
             # ConnectionIndicator.
             event_bus.subscribe(ConnectionStatusRequestEvent, self._on_status_request)
+            event_bus.subscribe(BalanceSnapshotRequestEvent, self._on_balance_snapshot_request)
             event_bus.subscribe(OrderExecutedEvent, self._on_order_executed)
             self._start_balance_loop()
             self._stream_task = asyncio.create_task(
@@ -413,6 +428,8 @@ class BinanceService:
                             "User stream: %s %s @ %.4f",
                             fill.status, fill.order_id, fill.price,
                         )
+                    elif self._is_account_balance_event(msg):
+                        self._schedule_balance_refresh()
         finally:
             try:
                 await client.close_connection()
@@ -470,6 +487,105 @@ class BinanceService:
             quantity=quantity,
             mode="LIVE",
             source="USER_STREAM",
+        )
+
+    @staticmethod
+    def _is_account_balance_event(msg: dict) -> bool:
+        """True si el evento del user stream indica cambio de saldo/margen."""
+        return msg.get("e") in ("ACCOUNT_UPDATE", "outboundAccountPosition")
+
+    def _schedule_balance_refresh(self) -> None:
+        """Dispara un refresh asíncrono de saldo tras cambio push del WS."""
+        if not self._running:
+            return
+        if self._balance_refresh_task and not self._balance_refresh_task.done():
+            return
+        self._balance_cache = None
+        self._balance_cache_time = 0.0
+        self._balance_refresh_task = asyncio.create_task(
+            self._refresh_and_publish_balance(),
+            name="balance_push_refresh",
+        )
+
+    async def _refresh_and_publish_balance(self) -> None:
+        """Consulta saldo actualizado y lo publica al EventBus."""
+        try:
+            balance = await self.get_balance(asset=settings.TRADE_CURRENCY)
+            if self._running:
+                event_bus.publish(balance)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.error("Push balance refresh error: %s", exc)
+
+    @staticmethod
+    def _parse_wallet_balances(wallets: list[dict] | None) -> dict[str, float]:
+        """Extrae Earn, Spot, Fondos (Funding) y Futuros desde asset/wallet/balance."""
+        mapping = {
+            "Earn": "earn",
+            "Spot": "spot",
+            "Funding": "funding",
+            "USDⓈ-M Futures": "futures",
+        }
+        result = {"earn": 0.0, "spot": 0.0, "funding": 0.0, "futures": 0.0}
+        if not isinstance(wallets, list):
+            return result
+        for entry in wallets:
+            key = mapping.get(entry.get("walletName", ""))
+            if key:
+                result[key] = float(entry.get("balance", 0) or 0)
+        return result
+
+    @staticmethod
+    def _parse_futures_account(account: dict, asset: str) -> BalanceUpdateEvent:
+        """Convierte la respuesta de /fapi/v2/account a BalanceUpdateEvent.
+
+        En Modo Multi-Activos (`multiAssetsMargin=True`), utiliza los totales
+        normalizados en USD del nivel superior (`totalWalletBalance`,
+        `availableBalance`, `totalCrossUnPnl`) y extrae el desglose de
+        colaterales con `walletBalance > 0`.
+        """
+        multi_assets = bool(account.get("multiAssetsMargin", False))
+        assets_list = account.get("assets") or []
+        collateral: dict[str, float] = {}
+        for item in assets_list:
+            name = item.get("asset")
+            wb = float(item.get("walletBalance", 0) or 0)
+            if name and wb > 0:
+                collateral[str(name)] = wb
+
+        if multi_assets:
+            free = float(account.get("totalWalletBalance", 0) or 0)
+            available = float(account.get("availableBalance", 0) or 0)
+            raw_pnl = account.get("totalCrossUnPnl", account.get("totalUnrealizedProfit", 0))
+            unrealized_pnl = float(raw_pnl or 0)
+            return BalanceUpdateEvent(
+                asset=asset,
+                trading_type="FUTURES",
+                free=free,
+                available=available,
+                unrealized_pnl=unrealized_pnl,
+                multi_assets_mode=True,
+                collateral_assets=collateral,
+            )
+
+        entry = next((a for a in assets_list if a.get("asset") == asset), None)
+        free = float(entry.get("walletBalance", 0) or 0) if entry else 0.0
+        available = float(entry.get("availableBalance", 0) or 0) if entry else 0.0
+        raw_pnl = (
+            entry.get("crossUnPnl", entry.get("unrealizedProfit", 0))
+            if entry else 0
+        )
+        unrealized_pnl = float(raw_pnl or 0)
+        single_collateral = {asset: free} if free > 0 else {}
+        return BalanceUpdateEvent(
+            asset=asset,
+            trading_type="FUTURES",
+            free=free,
+            available=available,
+            unrealized_pnl=unrealized_pnl,
+            multi_assets_mode=False,
+            collateral_assets=single_collateral,
         )
 
     @staticmethod
@@ -741,6 +857,8 @@ class BinanceService:
                 trading_type=settings.TRADING_TYPE,
                 free=balance,
                 available=balance,
+                wallet_spot=balance if settings.TRADING_TYPE != "FUTURES" else 0.0,
+                wallet_futures=balance if settings.TRADING_TYPE == "FUTURES" else 0.0,
             )
             self._balance_cache = event
             self._balance_cache_time = now
@@ -759,22 +877,16 @@ class BinanceService:
             )
 
             if settings.TRADING_TYPE == "FUTURES":
-                balances = await client.futures_account_balance()
-                entry = next((b for b in balances if b["asset"] == asset), None)
-                if entry:
-                    # Log crudo para diagnosticar incoherencias wallet vs
-                    # disponible (T5: wallet 0.00 + disponible 13.62 reportado)
-                    log.debug(
-                        "Futures balance raw [%s]: %s",
-                        asset,
-                        {k: entry.get(k) for k in (
-                            "balance", "crossWalletBalance", "availableBalance",
-                            "crossUnPnl", "maxWithdrawAmount",
-                        )},
-                    )
-                    event.free = float(entry.get("balance", 0))
-                    event.available = float(entry.get("availableBalance", 0))
-                    event.unrealized_pnl = float(entry.get("crossUnPnl", 0))
+                account = await client.futures_account()
+                event = self._parse_futures_account(account, asset)
+                log.debug(
+                    "Futures balance [%s] multi=%s free=%.4f avail=%.4f collateral=%s",
+                    asset,
+                    event.multi_assets_mode,
+                    event.free,
+                    event.available,
+                    event.collateral_assets,
+                )
 
             elif settings.TRADING_TYPE == "MARGIN":
                 account = await client.get_margin_account()
@@ -795,6 +907,25 @@ class BinanceService:
                     event.free = float(balance.get("free", 0))
                     event.locked = float(balance.get("locked", 0))
 
+            # Desglose de las 4 billeteras (Earn, Spot, Fondos, Futuros)
+            if not settings.BINANCE_TESTNET:
+                try:
+                    raw_wallets = await client._request_margin_api(
+                        "get", "asset/wallet/balance", True, data={"quoteAsset": asset}
+                    )
+                    breakdown = self._parse_wallet_balances(raw_wallets)
+                    event.wallet_earn = breakdown["earn"]
+                    event.wallet_spot = breakdown["spot"]
+                    event.wallet_funding = breakdown["funding"]
+                    event.wallet_futures = breakdown["futures"]
+                except Exception as exc:
+                    log.debug("Wallet breakdown unavailable: %s", exc)
+
+            if settings.TRADING_TYPE == "FUTURES" and event.wallet_futures == 0.0 and event.free > 0.0:
+                event.wallet_futures = event.free
+            elif settings.TRADING_TYPE == "SPOT" and event.wallet_spot == 0.0 and (event.free + event.locked) > 0.0:
+                event.wallet_spot = event.free + event.locked
+
             self._balance_cache = event
             self._balance_cache_time = now
             return event
@@ -805,6 +936,8 @@ class BinanceService:
                 asset=asset,
                 trading_type=settings.TRADING_TYPE,
                 free=0.0,
+                available=0.0,
+                error=str(exc),
             )
         finally:
             if client:

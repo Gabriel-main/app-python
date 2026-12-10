@@ -596,6 +596,9 @@ class BotEngine:
             paper_bal = paper_balance.get_balance()
             free = paper_bal
             available = paper_bal
+        elif bal is not None and bal.error is not None:
+            free = None
+            available = None
         else:
             free = bal.free if bal is not None else None
             available = bal.available if bal is not None else None

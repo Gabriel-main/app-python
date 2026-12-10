@@ -6,6 +6,8 @@ completo vs free; LIVE FUTURES: margen = monto ÷ leverage vs available).
 Sin BalanceUpdateEvent aún → fail-open (None), la regla de montos y
 Binance siguen siendo la autoridad.
 """
+import pytest
+
 from core.events import BalanceUpdateEvent
 from ui.views.settings_view import SettingsView
 
@@ -82,4 +84,44 @@ def test_switch_from_live_to_paper_uses_paper_balance(monkeypatch):
             asset="USDT", trading_type="FUTURES", free=0.0, available=0.0,
         ),
     )
+    assert view._balance_error_msg() is None
+
+
+def test_live_futures_multi_assets_covered_passes():
+    """En LIVE FUTURES Multi-Activos, valida margen contra available total USD."""
+    view = _view(
+        amount="50.0",
+        trading_type="FUTURES",
+        leverage=5,
+        mode="LIVE",
+        balance=BalanceUpdateEvent(
+            asset="USDT",
+            trading_type="FUTURES",
+            free=16.09,
+            available=14.0,
+            multi_assets_mode=True,
+            collateral_assets={"LDUSDT": 15.90, "USDC": 0.19},
+        ),
+    )
+    assert view._balance_error_msg() is None
+
+
+@pytest.mark.asyncio
+async def test_settings_view_balance_error_event_fails_open(monkeypatch):
+    """Un BalanceUpdateEvent con error no debe bloquear el formulario como 0.0."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "TRADE_CURRENCY", "USDT")
+    monkeypatch.setattr(settings, "TRADING_TYPE", "FUTURES")
+
+    view = _view(amount="50.0", trading_type="FUTURES", leverage=5, mode="LIVE")
+    await view._on_balance_update(
+        BalanceUpdateEvent(
+            asset="USDT",
+            trading_type="FUTURES",
+            free=0.0,
+            available=0.0,
+            error="network failure",
+        )
+    )
+    assert view._balance_ref is None
     assert view._balance_error_msg() is None

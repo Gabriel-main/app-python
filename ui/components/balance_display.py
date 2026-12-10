@@ -75,3 +75,22 @@ _STRATEGIES: dict[str, BalanceDisplayStrategy] = {
 def get_strategy(trading_type: str) -> BalanceDisplayStrategy:
     """Retorna la estrategia para el tipo de trading dado."""
     return _STRATEGIES.get(trading_type, _STRATEGIES["SPOT"])
+
+
+def format_collateral_summary(event: BalanceUpdateEvent) -> str | None:
+    """Formatea un resumen compacto de colaterales en Futures Multi-Activos."""
+    if getattr(event, "trading_type", None) != "FUTURES":
+        return None
+    if getattr(event, "multi_assets_mode", False) is not True:
+        return None
+    collateral = getattr(event, "collateral_assets", None)
+    if not isinstance(collateral, dict) or not collateral:
+        return "Multi-Activos activo (sin colateral en Futures)"
+    parts = [
+        f"{val:,.4f} {asset}" if val < 100 else f"{val:,.2f} {asset}"
+        for asset, val in sorted(collateral.items(), key=lambda kv: -kv[1])
+        if val > 0
+    ]
+    if not parts:
+        return "Multi-Activos activo (sin colateral en Futures)"
+    return "Colateral: " + " · ".join(parts)

@@ -188,13 +188,26 @@ class BalanceUpdateEvent:
     """Saldo de la cuenta del usuario según TRADING_TYPE."""
     asset: str                          # "USDT" | "USDC"
     trading_type: str                   # "SPOT" | "FUTURES" | "MARGIN"
-    free: float                         # Saldo disponible
+    free: float                         # Saldo disponible / totalWalletBalance (Multi-Assets)
     locked: float = 0.0                 # Bloqueado en órdenes (Spot)
     borrowed: float = 0.0               # Prestado (Margin)
     interest: float = 0.0               # Interés (Margin)
     available: float = 0.0              # Disponible para operar (Futures)
     unrealized_pnl: float = 0.0         # PnL no realizado (Futures)
     margin_level: float = 0.0           # Nivel de margen (Margin)
+    multi_assets_mode: bool = False     # Futures Multi-Assets Mode activo
+    collateral_assets: dict[str, float] = field(default_factory=dict)  # Desglose colateral (>0)
+    wallet_earn: float = 0.0            # Billetera Earn (Simple Earn)
+    wallet_spot: float = 0.0            # Billetera Spot
+    wallet_funding: float = 0.0         # Billetera Fondos (Funding)
+    wallet_futures: float = 0.0         # Billetera USDⓈ-M Futures
+    error: str | None = None            # Error de consulta (None = lectura válida)
+    timestamp: float = field(default_factory=time.time)
+
+
+@dataclass
+class BalanceSnapshotRequestEvent:
+    """Solicitud del último saldo conocido (UI → Backend)."""
     timestamp: float = field(default_factory=time.time)
 
 

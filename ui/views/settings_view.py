@@ -225,7 +225,7 @@ class SettingsView(ft.Column):
         if event.trading_type != settings.TRADING_TYPE:
             return
         before = self._validation_signature()
-        self._balance_ref = event
+        self._balance_ref = None if event.error is not None else event
         # Solo revalidar si cambió la validez (mismo patrón que el tick)
         if self._validation_signature() != before:
             self._update_save_button_state()

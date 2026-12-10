@@ -169,12 +169,15 @@ class PaperBalanceService:
     # ------------------------------------------------------------------
 
     def _publish_balance(self) -> None:
+        free_rounded = round(self._free, 2)
         event_bus.publish(BalanceUpdateEvent(
             asset=settings.TRADE_CURRENCY,
             trading_type=settings.TRADING_TYPE,
-            free=round(self._free, 2),
+            free=free_rounded,
             locked=round(self._locked, 2),
-            available=round(self._free, 2),
+            available=free_rounded,
+            wallet_spot=free_rounded if settings.TRADING_TYPE != "FUTURES" else 0.0,
+            wallet_futures=free_rounded if settings.TRADING_TYPE == "FUTURES" else 0.0,
         ))
 
 
