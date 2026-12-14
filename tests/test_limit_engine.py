@@ -1412,3 +1412,67 @@ async def test_limit_fill_recalculates_stop_loss_and_rounds_tick_size():
         assert op.stop_loss == pytest.approx(63500.1)
         assert op.best_sl == pytest.approx(63500.1)
 
+
+@pytest.mark.asyncio
+async def test_settings_updated_recreates_executor_even_when_settings_pre_mutated():
+    """Regresión: SettingsView muta settings.TRADING_MODE antes de publicar
+    SettingsUpdatedEvent. BotEngine igual debe reemplazar LiveExecutor → PaperExecutor."""
+    from unittest.mock import AsyncMock
+    from services.order_executor import LiveExecutor
+
+    live_exec = LiveExecutor()
+    live_exec.close = AsyncMock()
+    engine = BotEngine(executor=live_exec, sizer=await _sizer_with(_FUT_FILTERS))
+    s = _make_settings(order_type="MARKET", mode="PAPER")  # Ya mutado a PAPER por la UI
+    engine._applied_config = {
+        "mode": "LIVE",
+        "trading_type": "FUTURES",
+        "symbol": "SOLUSDT",
+        "currency": "USDT",
+        "leverage": 1,
+        "order_type": "MARKET",
+        "limit_price": 0.0,
+    }
+
+    with patch("services.bot_engine.settings", s), \
+         patch("services.bot_engine.event_bus"), \
+         patch("services.bot_engine.db_queue"):
+        await engine._on_settings_updated(SettingsUpdatedEvent(
+            symbol="SOLUSDT", mode="PAPER", trading_type="FUTURES",
+            leverage=1, order_type="MARKET", limit_price=0.0,
+        ))
+        live_exec.close.assert_awaited_once()
+        assert isinstance(engine._executor, PaperExecutor)
+        assert engine._executor.mode == "PAPER"
+
+        # Verificar que una entrada se ejecuta en PAPER (sin llamar a Binance)
+        engine._current_price = 57.48
+        op = _make_op(side="BUY", state="ACTIVE")
+        ev = await engine._dispatch_order(op, purpose="ENTRY")
+        assert ev is not None
+        assert ev.mode == "PAPER"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_order_guards_executor_mode_mismatch():
+    """Defensa en profundidad: _dispatch_order corrige executor si difiere de settings.TRADING_MODE."""
+    from unittest.mock import AsyncMock
+    from services.order_executor import LiveExecutor
+
+    live_exec = LiveExecutor()
+    live_exec.close = AsyncMock()
+    engine = BotEngine(executor=live_exec, sizer=await _sizer_with(_FUT_FILTERS))
+    s = _make_settings(order_type="MARKET", mode="PAPER")
+
+    with patch("services.bot_engine.settings", s), \
+         patch("services.bot_engine.event_bus"), \
+         patch("services.bot_engine.db_queue"):
+        engine._current_price = 57.48
+        op = _make_op(side="BUY", state="ACTIVE")
+        ev = await engine._dispatch_order(op, purpose="ENTRY")
+
+        live_exec.close.assert_awaited_once()
+        assert isinstance(engine._executor, PaperExecutor)
+        assert ev is not None
+        assert ev.mode == "PAPER"
+

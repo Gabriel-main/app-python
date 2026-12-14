@@ -145,6 +145,8 @@ class OrderExecutor(ABC):
 class PaperExecutor(OrderExecutor):
     """Ejecuta órdenes simuladas (sin conexión a Binance)."""
 
+    mode: str = "PAPER"
+
     async def execute(self, request: OrderRequest) -> OrderPlacement:
         if request.order_type == "LIMIT":
             if is_limit_crossed(request.side, request.price, request.market_price):
@@ -196,6 +198,8 @@ class PaperExecutor(OrderExecutor):
 
 class LiveExecutor(OrderExecutor):
     """Ejecuta órdenes reales en Binance."""
+
+    mode: str = "LIVE"
 
     # Mensaje accionable cuando Binance rechaza el cambio Hedge → One-Way.
     _HEDGE_BLOCKED_MSG = (

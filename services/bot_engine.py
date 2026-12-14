@@ -210,6 +210,7 @@ class BotEngine:
         # Último saldo conocido (BalanceUpdateEvent) — gate de fondos.
         # None = aún sin evento → fail-open en validate_funds().
         self._last_balance: BalanceUpdateEvent | None = None
+        self._applied_config: dict[str, Any] | None = None
 
     # ------------------------------------------------------------------
     # Consulta de estado
@@ -233,6 +234,7 @@ class BotEngine:
         # Fase 3: crear executor aquí (después de settings.load_from_db())
         if self._executor is None:
             self._executor = create_executor(settings.TRADING_MODE)
+        self._capture_applied_config()
 
         # Filtros del exchange para dimensionar la entrada (fail-open si falla)
         await self._sizer.refresh(settings.TRADING_SYMBOL, settings.TRADING_TYPE)
@@ -358,26 +360,54 @@ class BotEngine:
             return
         self._last_balance = event
 
+    def _capture_applied_config(self) -> None:
+        """Guarda snapshot local de la config aplicada por el motor."""
+        self._applied_config = {
+            "mode": settings.TRADING_MODE,
+            "trading_type": settings.TRADING_TYPE,
+            "symbol": settings.TRADING_SYMBOL,
+            "currency": settings.TRADE_CURRENCY,
+            "leverage": settings.LEVERAGE,
+            "order_type": settings.ORDER_TYPE,
+            "limit_price": settings.LIMIT_PRICE,
+        }
+
+    async def _ensure_executor_mode(self, expected_mode: str) -> None:
+        """Garantiza que self._executor coincida con el modo esperado (PAPER/LIVE)."""
+        if self._executor is None:
+            return
+        exec_mode = getattr(self._executor, "mode", None)
+        if exec_mode is not None and exec_mode != expected_mode:
+            await self._executor.close()
+            self._executor = create_executor(expected_mode)
+            self._last_balance = None
+            log.info("Executor recreated: %s → %s", exec_mode, expected_mode)
+
     async def _on_settings_updated(self, event: SettingsUpdatedEvent) -> None:
         """Recarga parámetros de estrategia, recrea executor si cambió el modo,
-        y invalida leverage si cambió leverage o símbolo."""
-        old_mode = settings.TRADING_MODE
-        old_leverage = settings.LEVERAGE
-        old_symbol = settings.TRADING_SYMBOL
-        old_trading_type = settings.TRADING_TYPE
-        old_currency = settings.TRADE_CURRENCY
-        old_order_type = settings.ORDER_TYPE
-        old_limit_price = settings.LIMIT_PRICE
+        e invalida leverage si cambió leverage o símbolo."""
+        prev = self._applied_config
+        old_mode = prev["mode"] if prev else settings.TRADING_MODE
+        old_leverage = prev["leverage"] if prev else settings.LEVERAGE
+        old_symbol = prev["symbol"] if prev else settings.TRADING_SYMBOL
+        old_trading_type = prev["trading_type"] if prev else settings.TRADING_TYPE
+        old_currency = prev["currency"] if prev else settings.TRADE_CURRENCY
+        old_order_type = prev["order_type"] if prev else settings.ORDER_TYPE
+        old_limit_price = prev["limit_price"] if prev else settings.LIMIT_PRICE
 
         # Cancelar órdenes LIMIT working ANTES de aplicar los nuevos settings
-        # (el cancel de LIVE usa settings.TRADING_SYMBOL — debe seguir siendo
-        # el símbolo con el que se colocó la orden)
         settings_invalidated = (
             event.order_type != old_order_type
             or event.limit_price != old_limit_price
             or event.symbol != old_symbol
             or event.trading_type != old_trading_type
             or event.mode != old_mode
+            or any(
+                w.symbol != event.symbol
+                or w.mode != event.mode
+                or w.limit_price != event.limit_price
+                for w in self._working_orders.values()
+            )
         )
         if settings_invalidated and self._working_orders:
             await self._cancel_working_orders(
@@ -390,22 +420,22 @@ class BotEngine:
         # recolocar (F4) — si falla, _sizer queda fail-open.
         await self._sizer.refresh(settings.TRADING_SYMBOL, settings.TRADING_TYPE)
 
-        # Recrear executor si PAPER ↔ LIVE cambió
         if (
             event.mode != old_mode
             or event.trading_type != old_trading_type
             or event.trade_currency != old_currency
         ):
             self._last_balance = None
-        if event.mode != old_mode:
-            if self._executor is not None:
-                await self._executor.close()
-                self._executor = create_executor(event.mode)
-                log.info("Executor recreated: %s → %s", old_mode, event.mode)
 
-        # Re-aplicar leverage en Binance si cambió leverage o símbolo
+        await self._ensure_executor_mode(event.mode)
+
+        # Re-aplicar leverage en Binance si cambió leverage, símbolo o mercado
         if (
-            (event.leverage != old_leverage or event.symbol != old_symbol)
+            (
+                event.leverage != old_leverage
+                or event.symbol != old_symbol
+                or event.trading_type != old_trading_type
+            )
             and self._executor is not None
         ):
             self._executor.invalidate_leverage()
@@ -414,9 +444,11 @@ class BotEngine:
                 old_leverage, event.leverage, old_symbol, event.symbol,
             )
 
+        self._capture_applied_config()
+
         log.info(
-            "BotEngine settings reloaded: Type: %s | Leverage: %dx | SL: %s %s | TF: %d %s",
-            event.trading_type, event.leverage,
+            "BotEngine settings reloaded: Mode: %s | Type: %s | Leverage: %dx | SL: %s %s | TF: %d %s",
+            event.mode, event.trading_type, event.leverage,
             event.stop_loss, event.stop_loss_type,
             event.timeframe, event.timeframe_unit,
         )
@@ -1197,6 +1229,8 @@ class BotEngine:
                 mode=settings.TRADING_MODE,
             ))
             return None
+
+        await self._ensure_executor_mode(settings.TRADING_MODE)
 
         request = self._build_order_request(op, price, purpose, self._current_price)
         try:
