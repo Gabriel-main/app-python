@@ -17,3 +17,6 @@ app_module = "main"
 
 [tool.flet.app]
 include = [".env"]
+
+[tool.flet.android]
+bundle_id = "com.localerror404.cryptobot"
