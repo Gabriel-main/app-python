@@ -18,5 +18,9 @@ app_module = "main"
 [tool.flet.app]
 include = [".env"]
 
+[tool.flet.template]
+url = "templates/flet-build"
+dir = "build"
+
 [tool.flet.android]
 bundle_id = "com.localerror404.cryptobot"
