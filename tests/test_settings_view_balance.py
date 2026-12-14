@@ -125,3 +125,66 @@ async def test_settings_view_balance_error_event_fails_open(monkeypatch):
     )
     assert view._balance_ref is None
     assert view._balance_error_msg() is None
+
+
+def test_stale_live_balance_in_paper_mode_uses_paper_balance(monkeypatch):
+    """Un BalanceUpdateEvent(mode='LIVE', free=0.0) residual nunca debe bloquear PAPER."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "TRADING_MODE", "PAPER")
+    view = _view(
+        amount="70.0",
+        trading_type="FUTURES",
+        leverage=1,
+        mode="PAPER",
+        balance=BalanceUpdateEvent(
+            asset="USDT",
+            trading_type="FUTURES",
+            free=0.0,
+            available=0.0,
+            mode="LIVE",
+        ),
+    )
+    assert view._balance_error_msg() is None
+
+
+def test_stale_paper_balance_in_live_mode_fails_open(monkeypatch):
+    """Un BalanceUpdateEvent(mode='PAPER', free=10000) no debe usarse para LIVE."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "TRADING_MODE", "LIVE")
+    view = _view(
+        amount="999999.0",
+        trading_type="FUTURES",
+        leverage=1,
+        mode="LIVE",
+        balance=BalanceUpdateEvent(
+            asset="USDT",
+            trading_type="FUTURES",
+            free=10000.0,
+            available=10000.0,
+            mode="PAPER",
+        ),
+    )
+    # Fail-open (None), no compara contra 10,000 simulados
+    assert view._balance_error_msg() is None
+
+
+@pytest.mark.asyncio
+async def test_settings_view_on_balance_update_ignores_other_mode(monkeypatch):
+    """_on_balance_update descarta eventos cuyo mode != settings.TRADING_MODE."""
+    from config.settings import settings
+    monkeypatch.setattr(settings, "TRADING_MODE", "PAPER")
+    monkeypatch.setattr(settings, "TRADE_CURRENCY", "USDT")
+    monkeypatch.setattr(settings, "TRADING_TYPE", "FUTURES")
+
+    view = _view(amount="70.0", trading_type="FUTURES", leverage=1, mode="PAPER")
+    await view._on_balance_update(
+        BalanceUpdateEvent(
+            asset="USDT",
+            trading_type="FUTURES",
+            free=0.0,
+            available=0.0,
+            mode="LIVE",
+        )
+    )
+    assert view._balance_ref is None
+    assert view._balance_error_msg() is None

@@ -201,6 +201,7 @@ class BalanceUpdateEvent:
     wallet_spot: float = 0.0            # Billetera Spot
     wallet_funding: float = 0.0         # Billetera Fondos (Funding)
     wallet_futures: float = 0.0         # Billetera USDⓈ-M Futures
+    mode: str = ""                      # "PAPER" | "LIVE" ("" = legado/tests)
     error: str | None = None            # Error de consulta (None = lectura válida)
     timestamp: float = field(default_factory=time.time)
 

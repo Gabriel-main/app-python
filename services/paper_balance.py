@@ -178,6 +178,7 @@ class PaperBalanceService:
             available=free_rounded,
             wallet_spot=free_rounded if settings.TRADING_TYPE != "FUTURES" else 0.0,
             wallet_futures=free_rounded if settings.TRADING_TYPE == "FUTURES" else 0.0,
+            mode="PAPER",
         ))
 
 

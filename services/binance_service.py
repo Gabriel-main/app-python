@@ -511,7 +511,7 @@ class BinanceService:
         """Consulta saldo actualizado y lo publica al EventBus."""
         try:
             balance = await self.get_balance(asset=settings.TRADE_CURRENCY)
-            if self._running:
+            if self._running and (not balance.mode or balance.mode == settings.TRADING_MODE):
                 event_bus.publish(balance)
         except asyncio.CancelledError:
             raise
@@ -845,7 +845,13 @@ class BinanceService:
     async def get_balance(self, asset: str = "USDT") -> BalanceUpdateEvent:
         """Consulta el saldo según TRADING_TYPE actual. Cache de 5 segundos."""
         now = time.time()
-        if self._balance_cache and (now - self._balance_cache_time) < 5.0:
+        if (
+            self._balance_cache
+            and (now - self._balance_cache_time) < 5.0
+            and self._balance_cache.asset == asset
+            and self._balance_cache.trading_type == settings.TRADING_TYPE
+            and (not self._balance_cache.mode or self._balance_cache.mode == settings.TRADING_MODE)
+        ):
             return self._balance_cache
 
         # En PAPER mode o sin API keys, retornar saldo mock
@@ -859,6 +865,7 @@ class BinanceService:
                 available=balance,
                 wallet_spot=balance if settings.TRADING_TYPE != "FUTURES" else 0.0,
                 wallet_futures=balance if settings.TRADING_TYPE == "FUTURES" else 0.0,
+                mode=settings.TRADING_MODE,
             )
             self._balance_cache = event
             self._balance_cache_time = now
@@ -874,11 +881,13 @@ class BinanceService:
                 asset=asset,
                 trading_type=settings.TRADING_TYPE,
                 free=0.0,
+                mode="LIVE",
             )
 
             if settings.TRADING_TYPE == "FUTURES":
                 account = await client.futures_account()
                 event = self._parse_futures_account(account, asset)
+                event.mode = "LIVE"
                 log.debug(
                     "Futures balance [%s] multi=%s free=%.4f avail=%.4f collateral=%s",
                     asset,
@@ -937,6 +946,7 @@ class BinanceService:
                 trading_type=settings.TRADING_TYPE,
                 free=0.0,
                 available=0.0,
+                mode="LIVE",
                 error=str(exc),
             )
         finally:

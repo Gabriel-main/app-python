@@ -294,6 +294,7 @@ async def test_get_balance_populates_four_wallets_and_snapshot_request():
     assert ev.wallet_spot == pytest.approx(1.25)
     assert ev.wallet_funding == pytest.approx(3.50)
     assert ev.wallet_futures == pytest.approx(14.0)
+    assert ev.mode == "LIVE"
 
     from core.events import BalanceSnapshotRequestEvent
     with patch("services.binance_service.event_bus") as bus:

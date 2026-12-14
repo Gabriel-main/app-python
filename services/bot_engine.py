@@ -354,6 +354,11 @@ class BotEngine:
 
     async def _on_balance_update(self, event: BalanceUpdateEvent) -> None:
         """Guarda el saldo más reciente para el gate de fondos (push, sin polling)."""
+        event_mode = getattr(event, "mode", "")
+        if event_mode and event_mode != settings.TRADING_MODE:
+            return
+        if event.trading_type != settings.TRADING_TYPE or event.asset != settings.TRADE_CURRENCY:
+            return
         self._last_balance = event
 
     async def _on_settings_updated(self, event: SettingsUpdatedEvent) -> None:
@@ -363,6 +368,7 @@ class BotEngine:
         old_leverage = settings.LEVERAGE
         old_symbol = settings.TRADING_SYMBOL
         old_trading_type = settings.TRADING_TYPE
+        old_currency = settings.TRADE_CURRENCY
         old_order_type = settings.ORDER_TYPE
         old_limit_price = settings.LIMIT_PRICE
 
@@ -388,8 +394,13 @@ class BotEngine:
         await self._sizer.refresh(settings.TRADING_SYMBOL, settings.TRADING_TYPE)
 
         # Recrear executor si PAPER ↔ LIVE cambió
-        if event.mode != old_mode:
+        if (
+            event.mode != old_mode
+            or event.trading_type != old_trading_type
+            or event.trade_currency != old_currency
+        ):
             self._last_balance = None
+        if event.mode != old_mode:
             if self._executor is not None:
                 await self._executor.close()
                 self._executor = create_executor(event.mode)
@@ -591,7 +602,9 @@ class BotEngine:
         # F4b: gate de fondos — mismo validate_funds que la UI (DRY).
         # En modo PAPER, si aún no hay evento o bal es 0, usamos paper_balance.
         bal = self._last_balance
-        if settings.TRADING_MODE == "PAPER" and (bal is None or bal.free == 0.0):
+        if settings.TRADING_MODE == "PAPER" and (
+            bal is None or getattr(bal, "mode", "") == "LIVE" or bal.free == 0.0
+        ):
             from services.paper_balance import paper_balance
             paper_bal = paper_balance.get_balance()
             free = paper_bal

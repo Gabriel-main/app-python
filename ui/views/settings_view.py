@@ -16,7 +16,14 @@ import flet as ft
 
 from config.settings import settings
 from core.event_bus import event_bus
-from core.events import BalanceUpdateEvent, BotStateChangedEvent, NavigateToEvent, PriceTickEvent, SettingsUpdatedEvent
+from core.events import (
+    BalanceSnapshotRequestEvent,
+    BalanceUpdateEvent,
+    BotStateChangedEvent,
+    NavigateToEvent,
+    PriceTickEvent,
+    SettingsUpdatedEvent,
+)
 from core.update_batcher import update_batcher
 from services.settings_persistence import EnvSettingsPersistence
 from services.trading_rules import QuantitySizer, effective_min_notional, validate_funds
@@ -170,6 +177,15 @@ class SettingsView(ft.Column):
         self._mode_section.sync_from_settings()
         self._type_section.sync_from_settings()
         self._params_section.sync_from_settings()
+        # Descartar saldo en caché si pertenece a otro modo/mercado/moneda
+        if self._balance_ref is not None:
+            bal_mode = getattr(self._balance_ref, "mode", "")
+            if (
+                (bal_mode and bal_mode != settings.TRADING_MODE)
+                or self._balance_ref.trading_type != settings.TRADING_TYPE
+                or self._balance_ref.asset != settings.TRADE_CURRENCY
+            ):
+                self._balance_ref = None
         # Sincronizar estado actual del bot (no solo eventos futuros)
         from services.bot_engine import bot_engine
         self._bot_active = bot_engine.is_active
@@ -179,6 +195,7 @@ class SettingsView(ft.Column):
         event_bus.subscribe(BotStateChangedEvent, self._on_bot_state_changed)
         event_bus.subscribe(PriceTickEvent, self._on_price_tick)
         event_bus.subscribe(BalanceUpdateEvent, self._on_balance_update)
+        event_bus.publish(BalanceSnapshotRequestEvent())
         # Consultar leverage máximo de Binance para el símbolo actual
         asyncio.create_task(self._refresh_max_leverage())
         # Precio de referencia (LIMIT_PRICE) y filtros del exchange (monto)
@@ -220,6 +237,9 @@ class SettingsView(ft.Column):
 
     async def _on_balance_update(self, event: BalanceUpdateEvent) -> None:
         """Mantiene fresco el saldo de referencia (push, sin polling)."""
+        event_mode = getattr(event, "mode", "")
+        if event_mode and event_mode != settings.TRADING_MODE:
+            return
         if event.asset != settings.TRADE_CURRENCY:
             return
         if event.trading_type != settings.TRADING_TYPE:
@@ -367,11 +387,12 @@ class SettingsView(ft.Column):
         (FUTURES valida margen = monto ÷ leverage vs availableBalance)."""
         mode = self._mode_section.get_mode()
         bal = self._balance_ref
+        bal_mode = getattr(bal, "mode", "") if bal is not None else ""
 
         if mode == "PAPER":
-            # Si el sistema actual está en LIVE, o aún no hay balance cacheado,
-            # el saldo para el modo simulador debe ser el saldo virtual (paper_balance).
-            if settings.TRADING_MODE != "PAPER" or bal is None:
+            # Si el sistema actual está en LIVE, o el saldo en caché vino de LIVE,
+            # o aún no hay balance cacheado, usar el saldo virtual (paper_balance).
+            if settings.TRADING_MODE != "PAPER" or bal is None or bal_mode == "LIVE":
                 from services.paper_balance import paper_balance
                 free = paper_balance.get_balance()
                 available = free
@@ -379,8 +400,12 @@ class SettingsView(ft.Column):
                 free = bal.free
                 available = bal.available
         else:
-            free = bal.free if bal is not None else None
-            available = bal.available if bal is not None else None
+            if bal is None or bal_mode == "PAPER":
+                free = None
+                available = None
+            else:
+                free = bal.free
+                available = bal.available
 
         return validate_funds(
             self._params_section.get_amount(),
@@ -561,6 +586,7 @@ class SettingsView(ft.Column):
         try:
             await self._save_config_to_db(form)
             self._update_settings_from_form(form)
+            self._balance_ref = None
 
             event_bus.publish(SettingsUpdatedEvent(
                 symbol=form.symbol,
