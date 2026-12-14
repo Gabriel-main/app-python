@@ -1045,7 +1045,11 @@ async def test_calculate_quantity_fail_open_without_filters():
 
 def test_insert_pending_skips_zero_quantity():
     engine = _engine()
-    with patch("services.bot_engine.settings", _make_settings()), \
+    s = _make_settings()
+    s.BOT_MA_SLOW = 25
+    s.PRICE_BUFFER_SIZE = 60
+
+    with patch("services.bot_engine.settings", s), \
          patch("services.bot_engine.event_bus"):
         active = _make_op(side="BUY", state="ACTIVE", entry_filled=True)
         active.stop_loss = 64900.0
@@ -1278,26 +1282,96 @@ async def test_stop_loss_creates_immediate_pending():
 
 
 @pytest.mark.asyncio
-async def test_trailing_stop_grace_period_and_min_distance():
-    """Bug 2 fix: trailing stop respeta grace period y distancia mínima."""
+async def test_live_price_ticks_do_not_move_stop_loss():
+    """El SL no debe moverse tick a tick durante la vela; solo al cierre de ciclo."""
+    from core.events import PriceTickEvent
+
     engine = _engine()
+    engine._active = True
     op = _make_op(side="BUY", entry_filled=True)
-    op.entry_price = 65000.0
-    op.stop_loss = 64000.0
-    # Recién creada: creada hace 0 segundos (< 3.0s grace period)
-    op.created_at = 100.0
+    op.entry_price = 1.00
+    op.stop_loss = 0.95
+    op.best_sl = 0.95
     engine._operations = [op]
 
-    with patch("time.time", return_value=101.0):  # solo 1 segundo después
-        engine._update_trailing_stop(66000.0)
-        # No debe haber cambiado el SL por estar en grace period
-        assert op.stop_loss == 64000.0
+    s = _make_settings()
+    s.BOT_MA_SLOW = 25
+    s.PRICE_BUFFER_SIZE = 60
 
-    with patch("time.time", return_value=110.0), \
-         patch.object(engine, "_calculate_sl_distance", return_value=500.0):
-        # 10s después, precio subió a 66000. new_sl = 66000 - 500 = 65500.
-        engine._update_trailing_stop(66000.0)
-        assert op.stop_loss == 65500.0
+    with patch("services.bot_engine.settings", s), \
+         patch("services.bot_engine.event_bus"):
+        # Precio sube favorablemente en ticks en vivo: el SL debe permanecer fijo en 0.95
+        await engine._on_price_tick(PriceTickEvent(
+            symbol="BTCUSDT", price=1.20, change_pct=1.0, volume=100.0, high_24h=1.20, low_24h=0.95,
+        ))
+        assert op.stop_loss == pytest.approx(0.95)
+        assert op.best_sl == pytest.approx(0.95)
+
+
+@pytest.mark.asyncio
+async def test_timeframe_close_trailing_stop_buy_is_strictly_upward():
+    """En compra (Long), al cierre de vela el SL solo sube; si baja se ignora."""
+    engine = _engine(await _sizer_with(_FUT_FILTERS))
+    engine._active = True
+    op = _make_op(side="BUY", entry_filled=True)
+    op.entry_price = 1.00
+    op.stop_loss = 0.50
+    op.best_sl = 0.50
+    engine._operations = [op]
+
+    with patch("services.bot_engine.settings", _make_settings(trade_amount=1000.0)), \
+         patch("services.bot_engine.event_bus"), \
+         patch("services.bot_engine.db_queue"), \
+         patch.object(engine, "_calculate_sl_distance", return_value=0.50):
+        # Cierre en pérdida (Pa=0.80 → new_sl=0.30 < 0.50): debe ignorarse
+        engine._current_price = 0.80
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(0.50)
+        assert op.best_sl == pytest.approx(0.50)
+
+        # Cierre en ganancia (Pa=1.30 → new_sl=0.80 > 0.50): debe subir a 0.80
+        engine._current_price = 1.30
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(0.80)
+        assert op.best_sl == pytest.approx(0.80)
+
+        # Retroceso posterior (Pa=1.10 → new_sl=0.60 < 0.80): se mantiene en 0.80
+        engine._current_price = 1.10
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(0.80)
+
+
+@pytest.mark.asyncio
+async def test_timeframe_close_trailing_stop_sell_is_strictly_downward():
+    """En venta (Short), al cierre de vela el SL solo baja; si sube se ignora."""
+    engine = _engine(await _sizer_with(_FUT_FILTERS))
+    engine._active = True
+    op = _make_op(side="SELL", entry_filled=True)
+    op.entry_price = 1.00
+    op.stop_loss = 1.50
+    op.best_sl = 1.50
+    engine._operations = [op]
+
+    with patch("services.bot_engine.settings", _make_settings(trade_amount=1000.0)), \
+         patch("services.bot_engine.event_bus"), \
+         patch("services.bot_engine.db_queue"), \
+         patch.object(engine, "_calculate_sl_distance", return_value=0.50):
+        # Cierre en pérdida (Pa=1.20 → new_sl=1.70 > 1.50): debe ignorarse
+        engine._current_price = 1.20
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(1.50)
+        assert op.best_sl == pytest.approx(1.50)
+
+        # Cierre en ganancia (Pa=0.70 → new_sl=1.20 < 1.50): debe bajar a 1.20
+        engine._current_price = 0.70
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(1.20)
+        assert op.best_sl == pytest.approx(1.20)
+
+        # Rebote posterior (Pa=0.90 → new_sl=1.40 > 1.20): se mantiene en 1.20
+        engine._current_price = 0.90
+        await engine._on_timeframe_tick()
+        assert op.stop_loss == pytest.approx(1.20)
 
 
 @pytest.mark.asyncio

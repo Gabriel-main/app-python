@@ -210,6 +210,7 @@ class BinanceService:
     async def restart(self) -> None:
         """Reinicia el servicio (usado tras cambio de configuración)."""
         async with self._restart_lock:
+            settings.reload_from_env()
             await self.stop()
             self._balance_cache = None
             self._balance_cache_time = 0.0
@@ -930,10 +931,44 @@ class BinanceService:
                 except Exception as exc:
                     log.debug("Wallet breakdown unavailable: %s", exc)
 
+                # Fallbacks directos si wallet/balance no reportó Earn o Funding
+                if event.wallet_earn == 0.0 and asset == "USDT":
+                    try:
+                        se = await client._request_margin_api(
+                            "get", "simple-earn/account", True, data={}
+                        )
+                        event.wallet_earn = float(se.get("totalAmountInUSDT", 0) or 0)
+                    except Exception as exc:
+                        log.debug("Simple Earn fallback unavailable: %s", exc)
+
+                if event.wallet_funding == 0.0:
+                    try:
+                        fw = await client.funding_wallet(asset=asset)
+                        event.wallet_funding = sum(
+                            float(x.get("free", 0) or 0)
+                            + float(x.get("locked", 0) or 0)
+                            + float(x.get("freeze", 0) or 0)
+                            for x in (fw or [])
+                        )
+                    except Exception as exc:
+                        log.debug("Funding fallback unavailable: %s", exc)
+
             if settings.TRADING_TYPE == "FUTURES" and event.wallet_futures == 0.0 and event.free > 0.0:
                 event.wallet_futures = event.free
             elif settings.TRADING_TYPE == "SPOT" and event.wallet_spot == 0.0 and (event.free + event.locked) > 0.0:
                 event.wallet_spot = event.free + event.locked
+
+            log.info(
+                "LIVE balance [%s %s]: free=%.4f avail=%.4f | earn=%.4f spot=%.4f funding=%.4f futures=%.4f",
+                settings.TRADING_TYPE,
+                asset,
+                event.free,
+                event.available,
+                event.wallet_earn,
+                event.wallet_spot,
+                event.wallet_funding,
+                event.wallet_futures,
+            )
 
             self._balance_cache = event
             self._balance_cache_time = now

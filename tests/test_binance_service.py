@@ -300,3 +300,37 @@ async def test_get_balance_populates_four_wallets_and_snapshot_request():
     with patch("services.binance_service.event_bus") as bus:
         await svc._on_balance_snapshot_request(BalanceSnapshotRequestEvent())
     bus.publish.assert_called_once_with(ev)
+
+
+@pytest.mark.asyncio
+async def test_get_balance_uses_earn_and_funding_fallbacks():
+    """Si wallet/balance devuelve 0 o falla, consulta simple-earn y funding_wallet."""
+    svc = BinanceService()
+    mock_client = AsyncMock()
+    mock_client.get_asset_balance.return_value = {"free": "1.00000000", "locked": "0.0"}
+
+    async def _margin_api(method, path, signed, data=None):
+        if path == "asset/wallet/balance":
+            return [{"walletName": "Spot", "balance": "1.0"}]
+        if path == "simple-earn/account":
+            return {"totalAmountInUSDT": "16.44"}
+        return {}
+
+    mock_client._request_margin_api = AsyncMock(side_effect=_margin_api)
+    mock_client.funding_wallet = AsyncMock(return_value=[{"asset": "USDT", "free": "2.5", "locked": "0", "freeze": "0"}])
+    mock_client.close_connection = AsyncMock()
+
+    with patch("services.binance_service.settings") as m, \
+         patch("services.binance_client.create_client", AsyncMock(return_value=mock_client)):
+        m.TRADING_MODE = "LIVE"
+        m.TRADING_TYPE = "SPOT"
+        m.BINANCE_TESTNET = False
+        m.has_api_keys.return_value = True
+
+        ev = await svc.get_balance(asset="USDT")
+
+    assert ev.free == pytest.approx(1.0)
+    assert ev.wallet_spot == pytest.approx(1.0)
+    assert ev.wallet_earn == pytest.approx(16.44)
+    assert ev.wallet_funding == pytest.approx(2.5)
+    assert ev.mode == "LIVE"

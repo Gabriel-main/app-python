@@ -229,6 +229,9 @@ class BalanceCard(ft.Container, EventBusSubscriber):
 
     async def _on_balance_update(self, event: BalanceUpdateEvent) -> None:
         """Actualiza Earn, Spot, Fondos y Futuros por separado en un solo render."""
+        event_mode = getattr(event, "mode", "")
+        if event_mode and event_mode != settings.TRADING_MODE:
+            return
         self._sync_from_settings()
         self._last_update = event.timestamp
         self._loading.visible = False

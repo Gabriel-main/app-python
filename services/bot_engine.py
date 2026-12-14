@@ -315,9 +315,6 @@ class BotEngine:
         if settings.TRADING_MODE == "PAPER":
             self._check_limit_fills(event.price)
 
-        # Actualizar trailing stop para operaciones activas
-        self._update_trailing_stop(event.price)
-
         # Insertar nuevas PENDING si se cumplen condiciones del diagrama
         pa = event.price
         sl_dist = self._calculate_sl_distance(pa)
@@ -918,59 +915,28 @@ class BotEngine:
         self._publish_update()
 
     def _update_sl_on_tick(self, op: TradingOperation, pa: float, sl_dist: float) -> None:
-        """Actualiza el SL de la operación ACTIVE según condiciones del diagrama.
-        
-        Condiciones:
-        - C (Compra): SLa < SLp → SL se movió favorablemente hacia abajo
-        - V (Venta): SLa > SLp → SL se movió favorablemente hacia arriba
+        """Recalcula el SL únicamente al cierre de vela (trailing estricto).
+
+        Regla unidireccional:
+        - BUY (Long): el SL solo puede subir (`new_sl > op.stop_loss`).
+        - SELL (Short): el SL solo puede bajar (`new_sl < op.stop_loss`).
+        Cualquier cálculo que retroceda en contra de la operación se ignora.
         """
+        if not op.entry_filled or pa <= 0 or sl_dist <= 0:
+            return
+
         if op.side == "BUY":
             new_sl = pa - sl_dist
-            if new_sl < op.stop_loss:
-                op.best_sl = min(op.best_sl, new_sl)
+            if new_sl > 0 and new_sl > op.stop_loss:
                 op.stop_loss = new_sl
-                log.info("BUY SL updated: %.4f (best=%.4f)", op.stop_loss, op.best_sl)
+                op.best_sl = max(op.best_sl, new_sl)
+                log.info("BUY SL updated on candle close: %.4f (best=%.4f)", op.stop_loss, op.best_sl)
         else:
             new_sl = pa + sl_dist
-            if new_sl > op.stop_loss:
-                op.best_sl = max(op.best_sl, new_sl)
+            if new_sl < op.stop_loss:
                 op.stop_loss = new_sl
-                log.info("SELL SL updated: %.4f (best=%.4f)", op.stop_loss, op.best_sl)
-
-    # ------------------------------------------------------------------
-    # Trailing stop
-    # ------------------------------------------------------------------
-
-    def _update_trailing_stop(self, price: float) -> None:
-        """Actualiza trailing stop para operaciones activas.
-        El SL se mueve con el precio pero nunca hacia atrás."""
-        for op in self._operations:
-            if op.state != "ACTIVE":
-                continue
-            if not op.entry_filled:
-                continue
-
-            # Período de gracia: evitar que micro-fluctuaciones al momento
-            # de entrar o promoverse aprieten el SL inmediatamente
-            if time.time() - op.created_at < 3.0:
-                continue
-
-            sl_dist = self._calculate_sl_distance(price)
-            min_dist = sl_dist * 0.5
-
-            if op.side == "BUY" and price > op.entry_price:
-                # Precio subió → SL sube (pero no baja)
-                new_sl = price - sl_dist
-                if new_sl > op.stop_loss and (price - new_sl) >= min_dist:
-                    op.stop_loss = new_sl
-                    op.best_sl = max(op.best_sl, new_sl)
-
-            elif op.side == "SELL" and price < op.entry_price:
-                # Precio bajó → SL baja (pero no sube)
-                new_sl = price + sl_dist
-                if new_sl < op.stop_loss and (new_sl - price) >= min_dist:
-                    op.stop_loss = new_sl
-                    op.best_sl = min(op.best_sl, new_sl)
+                op.best_sl = min(op.best_sl, new_sl)
+                log.info("SELL SL updated on candle close: %.4f (best=%.4f)", op.stop_loss, op.best_sl)
 
     def _check_stop_losses(self, price: float) -> None:
         """Verifica si el precio tocó algún stop loss."""
